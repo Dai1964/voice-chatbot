@@ -1,0 +1,301 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Free Voice Chatbot</title>
+<style>
+  :root {
+    --bg: #0f1117;
+    --panel: #171a23;
+    --border: #2a2f3d;
+    --text: #e6e8ee;
+    --muted: #8b8fa3;
+    --accent: #6d8bff;
+    --accent-dim: #3d4a80;
+    --user-bubble: #2a3350;
+    --bot-bubble: #1e2230;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    display: flex;
+    justify-content: center;
+  }
+  .wrap {
+    width: 100%;
+    max-width: 720px;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+  }
+  h1 {
+    font-size: 1.25rem;
+    margin: 0 0 4px;
+  }
+  .sub {
+    color: var(--muted);
+    font-size: 0.85rem;
+    margin-bottom: 16px;
+  }
+  .panel {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+  }
+  .row {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  select, button, input[type=text] {
+    font-family: inherit;
+    font-size: 0.9rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #10131b;
+    color: var(--text);
+    padding: 8px 12px;
+  }
+  button {
+    cursor: pointer;
+    background: var(--accent-dim);
+    border: 1px solid var(--accent);
+    transition: background 0.15s;
+  }
+  button:hover:not(:disabled) { background: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  #micBtn.listening { background: #a83c3c; border-color: #d95555; }
+  label.toggle { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 0.85rem; }
+  progress { width: 100%; height: 8px; margin-top: 8px; accent-color: var(--accent); }
+  #status { color: var(--muted); font-size: 0.8rem; margin-top: 6px; min-height: 1.2em; }
+  #chat {
+    flex: 1;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 4px 2px 12px;
+  }
+  .msg { max-width: 82%; padding: 10px 14px; border-radius: 14px; line-height: 1.4; font-size: 0.95rem; white-space: pre-wrap; }
+  .msg.user { align-self: flex-end; background: var(--user-bubble); border-bottom-right-radius: 4px; }
+  .msg.bot { align-self: flex-start; background: var(--bot-bubble); border-bottom-left-radius: 4px; }
+  .inputRow { display: flex; gap: 8px; }
+  .inputRow input[type=text] { flex: 1; }
+  #warning {
+    display: none;
+    background: #4a2020;
+    border: 1px solid #a83c3c;
+    color: #ffd6d6;
+    padding: 10px 14px;
+    border-radius: 10px;
+    font-size: 0.85rem;
+    margin-bottom: 14px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Free Voice Chatbot</h1>
+  <div class="sub">Runs entirely in your browser &mdash; local LLM (WebLLM), no server, no API key, no cost.</div>
+
+  <div id="warning"></div>
+
+  <div class="panel">
+    <div class="row">
+      <select id="modelSelect">
+        <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama 3.2 1B (fastest, ~0.9GB)</option>
+        <option value="Llama-3.2-3B-Instruct-q4f16_1-MLC">Llama 3.2 3B (better, ~2.2GB)</option>
+        <option value="Phi-3.5-mini-instruct-q4f16_1-MLC">Phi 3.5 mini (~2.4GB)</option>
+        <option value="gemma-2-2b-it-q4f16_1-MLC">Gemma 2 2B (~1.6GB)</option>
+      </select>
+      <button id="loadBtn">Load model</button>
+      <label class="toggle"><input type="checkbox" id="speakToggle" checked /> Speak replies</label>
+    </div>
+    <progress id="progressBar" value="0" max="1" style="display:none"></progress>
+    <div id="status">Pick a model and click "Load model" to begin. First load downloads the model to your browser (cached after that).</div>
+  </div>
+
+  <div id="chat"></div>
+
+  <div class="inputRow">
+    <button id="micBtn" title="Click to talk">🎤</button>
+    <input type="text" id="textInput" placeholder="Type a message..." disabled />
+    <button id="sendBtn" disabled>Send</button>
+  </div>
+</div>
+
+<script type="module">
+import * as webllm from "https://esm.run/@mlc-ai/web-llm";
+
+const chatEl = document.getElementById("chat");
+const statusEl = document.getElementById("status");
+const progressBar = document.getElementById("progressBar");
+const loadBtn = document.getElementById("loadBtn");
+const modelSelect = document.getElementById("modelSelect");
+const textInput = document.getElementById("textInput");
+const sendBtn = document.getElementById("sendBtn");
+const micBtn = document.getElementById("micBtn");
+const speakToggle = document.getElementById("speakToggle");
+const warningEl = document.getElementById("warning");
+
+let engine = null;
+let messages = [{ role: "system", content: "You are a friendly, helpful assistant. Keep replies concise." }];
+let busy = false;
+
+function warn(text) {
+  warningEl.textContent = text;
+  warningEl.style.display = "block";
+}
+
+if (!navigator.gpu) {
+  warn("Your browser doesn't support WebGPU, which this chatbot needs to run the model. Try the latest Chrome or Edge on desktop.");
+  loadBtn.disabled = true;
+}
+
+const SpeechRecognitionAPI = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (!SpeechRecognitionAPI) {
+  micBtn.disabled = true;
+  micBtn.title = "Voice input not supported in this browser (try Chrome or Edge)";
+}
+
+function addMessage(role, text) {
+  const div = document.createElement("div");
+  div.className = "msg " + (role === "user" ? "user" : "bot");
+  div.textContent = text;
+  chatEl.appendChild(div);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return div;
+}
+
+// Heuristic pick since the Web Speech API doesn't expose a real gender field —
+// most engines put it in the voice name (e.g. "Zira", "Samantha", "Female").
+let cachedVoices = [];
+function pickFriendlyFemaleVoice() {
+  const voices = cachedVoices.length ? cachedVoices : window.speechSynthesis.getVoices();
+  const englishVoices = voices.filter((v) => v.lang.startsWith("en"));
+  const pool = englishVoices.length ? englishVoices : voices;
+  const namedFemale = ["zira", "samantha", "aria", "jenny", "female", "susan", "victoria", "karen", "moira", "tessa"];
+  return (
+    pool.find((v) => namedFemale.some((n) => v.name.toLowerCase().includes(n))) ||
+    pool[0] ||
+    voices[0]
+  );
+}
+window.speechSynthesis.addEventListener("voiceschanged", () => {
+  cachedVoices = window.speechSynthesis.getVoices();
+});
+
+function speak(text) {
+  if (!speakToggle.checked || !text.trim()) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voice = pickFriendlyFemaleVoice();
+  if (voice) utterance.voice = voice;
+  utterance.pitch = 1.15;   // slightly higher, friendlier tone
+  utterance.rate = 1.02;
+  window.speechSynthesis.speak(utterance);
+}
+
+loadBtn.addEventListener("click", async () => {
+  loadBtn.disabled = true;
+  modelSelect.disabled = true;
+  progressBar.style.display = "block";
+  progressBar.value = 0;
+  statusEl.textContent = "Loading model...";
+  try {
+    engine = new webllm.MLCEngine();
+    engine.setInitProgressCallback((report) => {
+      statusEl.textContent = report.text;
+      if (typeof report.progress === "number") progressBar.value = report.progress;
+    });
+    await engine.reload(modelSelect.value);
+    statusEl.textContent = "Model ready. Say something or type a message.";
+    progressBar.style.display = "none";
+    textInput.disabled = false;
+    sendBtn.disabled = false;
+  } catch (err) {
+    statusEl.textContent = "Failed to load model: " + err.message;
+    loadBtn.disabled = false;
+    modelSelect.disabled = false;
+  }
+});
+
+async function sendMessage(text) {
+  text = text.trim();
+  if (!text || !engine || busy) return;
+  busy = true;
+  textInput.value = "";
+  textInput.disabled = true;
+  sendBtn.disabled = true;
+
+  addMessage("user", text);
+  messages.push({ role: "user", content: text });
+
+  const botDiv = addMessage("bot", "");
+  let full = "";
+  let sentenceBuffer = "";
+
+  try {
+    const stream = await engine.chat.completions.create({ messages, stream: true });
+    for await (const chunk of stream) {
+      const delta = chunk.choices[0]?.delta?.content || "";
+      if (!delta) continue;
+      full += delta;
+      sentenceBuffer += delta;
+      botDiv.textContent = full;
+      chatEl.scrollTop = chatEl.scrollHeight;
+      if (/[.!?]\s*$/.test(sentenceBuffer)) {
+        speak(sentenceBuffer);
+        sentenceBuffer = "";
+      }
+    }
+    if (sentenceBuffer.trim()) speak(sentenceBuffer);
+    messages.push({ role: "assistant", content: full });
+  } catch (err) {
+    botDiv.textContent = "Error: " + err.message;
+  } finally {
+    busy = false;
+    textInput.disabled = false;
+    sendBtn.disabled = false;
+    textInput.focus();
+  }
+}
+
+sendBtn.addEventListener("click", () => sendMessage(textInput.value));
+textInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") sendMessage(textInput.value);
+});
+
+if (SpeechRecognitionAPI) {
+  const recognition = new SpeechRecognitionAPI();
+  recognition.lang = "en-US";
+  recognition.interimResults = false;
+
+  micBtn.addEventListener("click", () => {
+    if (micBtn.classList.contains("listening")) {
+      recognition.stop();
+      return;
+    }
+    recognition.start();
+  });
+  recognition.addEventListener("start", () => micBtn.classList.add("listening"));
+  recognition.addEventListener("end", () => micBtn.classList.remove("listening"));
+  recognition.addEventListener("result", (e) => {
+    const text = e.results[0][0].transcript;
+    sendMessage(text);
+  });
+  recognition.addEventListener("error", (e) => {
+    statusEl.textContent = "Voice input error: " + e.error;
+  });
+}
+</script>
+</body>
+</html>
