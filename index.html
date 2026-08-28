@@ -127,7 +127,7 @@
   <div id="chat"></div>
 
   <div class="inputRow">
-    <button id="micBtn" title="Click to talk">🎤</button>
+    <button id="micBtn" title="Click to talk" disabled>🎤</button>
     <input type="text" id="textInput" placeholder="Type a message..." disabled />
     <button id="sendBtn" disabled>Send</button>
   </div>
@@ -221,6 +221,7 @@ loadBtn.addEventListener("click", async () => {
     progressBar.style.display = "none";
     textInput.disabled = false;
     sendBtn.disabled = false;
+    if (SpeechRecognitionAPI) micBtn.disabled = false;
   } catch (err) {
     statusEl.textContent = "Failed to load model: " + err.message;
     loadBtn.disabled = false;
